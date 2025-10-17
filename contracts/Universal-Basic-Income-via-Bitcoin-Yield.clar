@@ -7,6 +7,11 @@
 (define-constant ERR_NO_YIELD_AVAILABLE (err u105))
 (define-constant ERR_INVALID_AMOUNT (err u106))
 
+(define-constant TIER_BASIC u100)
+(define-constant TIER_STANDARD u150)
+(define-constant TIER_PREMIUM u200)
+(define-constant ERR_INVALID_TIER (err u107))
+
 (define-data-var total-yield-pool uint u0)
 (define-data-var current-distribution-round uint u0)
 (define-data-var distribution-interval uint u144)
@@ -181,5 +186,70 @@
     )
       (if (> current-round last-claim)
         (var-get ubi-amount)
+        u0))
+    u0))
+
+
+(define-map RecipientTiers principal uint)
+
+(define-map TierStats uint
+  {
+    recipients-count: uint,
+    total-distributed: uint
+  })
+
+(define-public (set-recipient-tier (recipient principal) (tier-multiplier uint))
+  (if (is-eq tx-sender CONTRACT_OWNER)
+    (if (or (is-eq tier-multiplier TIER_BASIC) 
+            (is-eq tier-multiplier TIER_STANDARD) 
+            (is-eq tier-multiplier TIER_PREMIUM))
+      (begin
+        (map-set RecipientTiers recipient tier-multiplier)
+        (ok true))
+      ERR_INVALID_TIER)
+    ERR_NOT_AUTHORIZED))
+
+(define-public (claim-ubi-with-tier)
+  (let (
+    (recipient-data (unwrap! (map-get? Recipients tx-sender) ERR_NOT_REGISTERED))
+    (current-round (var-get current-distribution-round))
+    (last-claim (get last-claim-round recipient-data))
+    (base-amount (var-get ubi-amount))
+    (tier-multiplier (default-to TIER_BASIC (map-get? RecipientTiers tx-sender)))
+    (tier-amount (/ (* base-amount tier-multiplier) u100))
+  )
+    (if (> current-round last-claim)
+      (begin
+        (map-set Recipients tx-sender
+          {
+            registered: true,
+            last-claim-round: current-round,
+            total-received: (+ (get total-received recipient-data) tier-amount)
+          })
+        (map-set TierStats tier-multiplier
+          {
+            recipients-count: (+ (default-to u0 (get recipients-count (map-get? TierStats tier-multiplier))) u1),
+            total-distributed: (+ (default-to u0 (get total-distributed (map-get? TierStats tier-multiplier))) tier-amount)
+          })
+        (try! (as-contract (stx-transfer? tier-amount tx-sender tx-sender)))
+        (ok tier-amount))
+      (err u0))))
+
+(define-read-only (get-recipient-tier (recipient principal))
+  (default-to TIER_BASIC (map-get? RecipientTiers recipient)))
+
+(define-read-only (get-tier-stats (tier-multiplier uint))
+  (map-get? TierStats tier-multiplier))
+
+(define-read-only (get-claimable-with-tier (recipient principal))
+  (match (map-get? Recipients recipient)
+    recipient-data
+    (let (
+      (current-round (var-get current-distribution-round))
+      (last-claim (get last-claim-round recipient-data))
+      (tier-multiplier (default-to TIER_BASIC (map-get? RecipientTiers recipient)))
+    )
+      (if (> current-round last-claim)
+        (/ (* (var-get ubi-amount) tier-multiplier) u100)
         u0))
     u0))
