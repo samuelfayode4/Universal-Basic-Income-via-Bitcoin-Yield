@@ -253,3 +253,71 @@
         (/ (* (var-get ubi-amount) tier-multiplier) u100)
         u0))
     u0))
+
+
+(define-map YieldSourceReputation principal
+  {
+    reputation-score: uint,
+    contribution-count: uint,
+    last-contribution-block: uint,
+    average-contribution: uint,
+    consistency-score: uint
+  })
+
+(define-map ReputationLeaderboard uint principal)
+
+(define-data-var leaderboard-size uint u0)
+(define-data-var total-reputation-points uint u0)
+
+(define-private (calculate-consistency-score (contribution-count uint) (blocks-since-last uint))
+  (let ((recency-bonus (if (<= blocks-since-last u144) u50 u0))
+        (frequency-score (if (>= contribution-count u10) u100 (* contribution-count u10))))
+    (+ frequency-score recency-bonus)))
+
+(define-private (update-reputation (source principal) (amount uint))
+  (let ((current-data (default-to {reputation-score: u0, contribution-count: u0, last-contribution-block: u0, average-contribution: u0, consistency-score: u0}
+                                   (map-get? YieldSourceReputation source)))
+        (new-count (+ (get contribution-count current-data) u1))
+        (new-total (+ (* (get average-contribution current-data) (get contribution-count current-data)) amount))
+        (new-average (/ new-total new-count))
+        (blocks-since (- stacks-block-height (get last-contribution-block current-data)))
+        (new-consistency (calculate-consistency-score new-count blocks-since))
+        (new-reputation (+ (/ amount u10) new-consistency)))
+    (begin
+      (map-set YieldSourceReputation source
+        {
+          reputation-score: new-reputation,
+          contribution-count: new-count,
+          last-contribution-block: stacks-block-height,
+          average-contribution: new-average,
+          consistency-score: new-consistency
+        })
+      (var-set total-reputation-points (+ (var-get total-reputation-points) new-reputation))
+      true)))
+
+(define-public (record-yield-contribution (amount uint))
+  (begin
+    (update-reputation tx-sender amount)
+    (ok true)))
+
+(define-read-only (get-source-reputation (source principal))
+  (map-get? YieldSourceReputation source))
+
+(define-read-only (get-reputation-rank (source principal))
+  (match (map-get? YieldSourceReputation source)
+    source-data
+    (let ((score (get reputation-score source-data))
+          (total-points (var-get total-reputation-points)))
+      {
+        reputation-score: score,
+        percentage-of-total: (if (> total-points u0) (/ (* score u10000) total-points) u0),
+        reliability-rating: (if (>= (get consistency-score source-data) u100) "excellent" 
+                            (if (>= (get consistency-score source-data) u50) "good" "fair"))
+      })
+    {reputation-score: u0, percentage-of-total: u0, reliability-rating: "unranked"}))
+
+(define-read-only (get-top-contributors (limit uint))
+  (ok {
+    total-tracked-sources: (var-get leaderboard-size),
+    total-reputation-points: (var-get total-reputation-points)
+  }))
